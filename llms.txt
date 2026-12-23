@@ -1,0 +1,125 @@
+# osrs-mcp
+
+> MCP server (FastMCP, Python 3.12+) exposing 12 tools over WiseOldMan, RuneLite Sync, the OSRS Wiki MediaWiki API, and the OSRS Wiki real-time Grand Exchange prices API.
+
+## Endpoints and running
+
+Hosted public streamable HTTP endpoint (no auth):
+`https://osrs-mcp.fen.gg/mcp`
+
+Local install:
+
+```bash
+git clone https://github.com/fenneh/osrs-mcp && cd osrs-mcp
+uv sync
+```
+
+Run over stdio (default, for local MCP clients):
+
+```bash
+uv run python -m osrs_mcp
+```
+
+Run over streamable HTTP (serves `/mcp`):
+
+```bash
+uv run python -m osrs_mcp --http --host 0.0.0.0 --port 3000
+```
+
+Docker:
+
+```bash
+docker build -t osrs-mcp .
+docker run -p 3000:3000 osrs-mcp
+```
+
+## CLI flags and environment variables
+
+CLI (`python -m osrs_mcp`):
+- `--http` - run streamable HTTP transport instead of stdio
+- `--host HOST` - HTTP bind host (default `$OSRS_MCP_HOST` or `0.0.0.0`)
+- `--port PORT` - HTTP bind port as int (default `$PORT` or `3000`)
+
+Environment variables:
+- `OSRS_MCP_HOST` - HTTP bind host when `--host` is omitted (default `0.0.0.0`)
+- `PORT` - HTTP bind port when `--port` is omitted (default `3000`)
+
+## MCP tools
+
+Server name: `osrs-mcp` (`FastMCP("osrs-mcp")`).
+
+### Player tools
+
+- `get_player(username: str, sections: list[Section] | None = None) -> dict`
+  Combined snapshot from WiseOldMan and RuneLite Sync.
+  `Section` literals:
+  - WOM: `"overview"`, `"skills"`, `"bosses"`, `"activities"`
+  - RuneLite Sync: `"quests"`, `"diaries"`, `"combat_achievements"`, `"music"`, `"collection_log"`
+  Default `sections` (when `None` or empty): all except `"music"` and `"collection_log"`.
+  Only queries WOM if a WOM section is requested, and only queries RuneLite Sync if a wiki section is requested.
+  Returns `{"username": str, ...}` with requested sections. When any wiki section is requested, also includes `wiki_sync_status`: `"ok"` (plus `wiki_synced_at`) or `"not_found"` (with requested wiki sections set to `null`). `collection_log` returns `{"items": ..., "count": ...}`.
+
+- `get_player_gains(username: str, period: Period | None = None, metric: str | None = None, start_date: str | None = None, end_date: str | None = None) -> Any`
+  XP, boss kill, and activity gains from WiseOldMan (`/players/{username}/gained`).
+  `Period`: `"5min"`, `"day"`, `"week"`, `"month"`, `"year"`. Provide either `period` or ISO 8601 `start_date` and `end_date`. Optional `metric` (e.g. `"attack"`, `"zulrah"`, `"clue_scrolls_all"`).
+
+- `get_player_records(username: str, period: Period | None = None, metric: str | None = None) -> Any`
+  Personal best records from WiseOldMan (`/players/{username}/records`). Same `Period` values as `get_player_gains`.
+
+- `get_player_achievements(username: str, include_progress: bool = False) -> Any`
+  WiseOldMan milestones (`/players/{username}/achievements`).
+  If `include_progress=False`, returns the completed achievements list directly.
+  If `include_progress=True`, returns `{"completed": [...], "progress": [...]}` (fetched concurrently).
+
+- `get_player_competitions(username: str, status: Literal["upcoming", "ongoing", "finished"] | None = None) -> Any`
+  Player competitions from WiseOldMan (`/players/{username}/competitions`). When `status` is set, filters entries client-side where `entry["competition"]["status"] == status`.
+
+- `get_player_groups(username: str) -> Any`
+  Clans/groups the player belongs to (`/players/{username}/groups`).
+
+- `get_player_name_history(username: str) -> Any`
+  Previous display names (`/players/{username}/names`).
+
+- `update_player(username: str) -> Any`
+  POSTs `/players/{username}` on WiseOldMan to refresh from OSRS hiscores. Upstream rate-limits to roughly once per 60s per player. Catches `WiseOldManError` and returns `{"error": str, "status": int}` instead of raising.
+
+### Wiki tools
+
+- `wiki_search(query: str, limit: int = 10) -> list[dict]`
+  Searches `oldschool.runescape.wiki` via MediaWiki `action=query&list=search` (`srprop=snippet|sectiontitle`). Returns matching page dicts including `title`, `snippet`, and optional `sectiontitle`.
+
+- `wiki_page(title: str, format: Literal["wikitext", "html"] = "wikitext") -> dict | None`
+  Fetches a page via MediaWiki `action=parse` with `redirects=1` and `formatversion=2`.
+  Returns `{"title": str, "pageid": int, "format": "wikitext" | "html", "content": str}`, or `null` if the page does not exist.
+
+### Grand Exchange tools
+
+- `ge_item(name_or_id: str) -> dict`
+  Resolves `name_or_id` against the OSRS Wiki prices `/mapping` table (numeric ID -> exact case-insensitive name -> first case-insensitive substring match) and fetches `/latest`.
+  Returns `{"item": dict, "latest": dict | None}` or `{"error": "item not found: ..."}`.
+  `item` includes fields such as `id`, `name`, `members`, `examine`, `lowalch`, `highalch`, `limit`, `value`. `latest` includes `high`, `highTime`, `low`, `lowTime`.
+
+- `ge_item_history(name_or_id: str, timestep: Literal["5m", "1h", "6h", "24h"] = "1h") -> dict`
+  Resolves `name_or_id` the same way as `ge_item` and fetches `/timeseries`.
+  Returns `{"item": dict, "timestep": str, "data": list[dict]}` or `{"error": "item not found: ..."}`.
+  Each point in `data` has `timestamp`, `avgHighPrice`, `avgLowPrice`, `highPriceVolume`, `lowPriceVolume`.
+
+## Upstreams and caveats
+
+- WiseOldMan: `https://api.wiseoldman.net/v2`
+- RuneLite Sync: `https://sync.runescape.wiki` (`/runelite/player/{username}/STANDARD`)
+- OSRS Wiki: `https://oldschool.runescape.wiki/api.php`
+- OSRS Prices: `https://prices.runescape.wiki/api/v1/osrs`
+- All clients use `httpx.AsyncClient` with `Timeout(20.0, connect=5.0)` and `User-Agent: osrs-mcp/0.1 (+https://github.com/fenneh/osrs-mcp)`.
+- RuneLite Sync only has data if the player has enabled and uploaded with the RuneLite WikiSync plugin. HTTP 404 is treated as missing data (`wiki_sync_status: "not_found"`), not an error.
+- `PricesClient` caches `/mapping` in memory for 24 hours (`MAPPING_TTL_SECONDS = 86400`). Substring lookup returns the first matching entry in the mapping table, so short ambiguous substrings can match an unintended item; pass an exact name or numeric item ID when precision matters.
+- `osrs_mcp` has no `[project.scripts]` console entrypoint; invoke via `python -m osrs_mcp`.
+
+## Internal Python surface
+
+- `osrs_mcp.server.mcp` - configured `FastMCP` instance with all 12 tools registered.
+- `osrs_mcp.wiseoldman`: `WiseOldManClient`, `WiseOldManError(status, message)`
+- `osrs_mcp.runelite`: `RuneLiteSyncClient`, `RuneLiteSyncError(status, message)`
+- `osrs_mcp.wiki`: `WikiClient`, `WikiError(status, message)`
+- `osrs_mcp.prices`: `PricesClient`, `PricesError(status, message)`
+- `osrs_mcp.clients`: pre-built singletons `wom`, `runelite`, `wiki`, `prices`
