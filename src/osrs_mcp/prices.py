@@ -42,40 +42,54 @@ class PricesClient:
         resp = await self._client.get(path, params=params)
         if resp.status_code >= 400:
             raise PricesError(resp.status_code, resp.text or resp.reason_phrase)
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise PricesError(
+                resp.status_code, "Invalid JSON response from OSRS prices"
+            ) from e
 
     async def mapping(self) -> list[dict[str, Any]]:
         async with self._lock:
-            now = time.time()
+            now = time.monotonic()
             if (
                 self._mapping_cache is not None
                 and now - self._mapping_loaded_at < MAPPING_TTL_SECONDS
             ):
                 return self._mapping_cache
             data = await self._get("/mapping")
-            assert isinstance(data, list)
+            if not isinstance(data, list):
+                raise PricesError(200, "Unexpected /mapping response format")
             self._mapping_cache = data
-            self._mapping_loaded_at = now
+            self._mapping_loaded_at = time.monotonic()
             self._by_id = {item["id"]: item for item in data}
             self._by_name_lower = {item["name"].lower(): item for item in data}
             return data
 
     async def resolve(self, name_or_id: str | int) -> dict[str, Any] | None:
+        if isinstance(name_or_id, bool):
+            return None
+        if isinstance(name_or_id, int):
+            await self.mapping()
+            return self._by_id.get(name_or_id)
+        key = str(name_or_id).strip()
+        if not key:
+            return None
         await self.mapping()
-        if isinstance(name_or_id, int) or (
-            isinstance(name_or_id, str) and name_or_id.isdigit()
-        ):
-            return self._by_id.get(int(name_or_id))
-        key = str(name_or_id).strip().lower()
-        if key in self._by_name_lower:
-            return self._by_name_lower[key]
+        if key.isascii() and key.isdigit():
+            return self._by_id.get(int(key))
+        key_lower = key.lower()
+        if key_lower in self._by_name_lower:
+            return self._by_name_lower[key_lower]
         for n, item in self._by_name_lower.items():
-            if key in n:
+            if key_lower in n:
                 return item
         return None
 
     async def latest(self, item_id: int) -> dict[str, Any] | None:
         data = await self._get("/latest", params={"id": item_id})
+        if not isinstance(data, dict):
+            raise PricesError(200, "Unexpected /latest response format")
         entry = (data.get("data") or {}).get(str(item_id))
         return entry
 
@@ -87,4 +101,6 @@ class PricesClient:
         data = await self._get(
             "/timeseries", params={"timestep": timestep, "id": item_id}
         )
+        if not isinstance(data, dict):
+            raise PricesError(200, "Unexpected /timeseries response format")
         return data.get("data") or []

@@ -5,6 +5,7 @@ import pytest
 import respx
 from fastmcp import Client
 
+from osrs_mcp import clients
 from osrs_mcp.prices import BASE_URL as PRICES_BASE
 from osrs_mcp.runelite import BASE_URL as RUNELITE_BASE
 from osrs_mcp.server import mcp
@@ -235,3 +236,32 @@ async def test_get_player_competitions_filters_by_status():
     data = _result_json(result)
     assert len(data) == 1
     assert data[0]["competition"]["title"] == "A"
+
+
+async def test_ge_item_empty_string_returns_error_not_first_item():
+    clients.prices._mapping_cache = None
+    async with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{PRICES_BASE}/mapping").mock(
+            return_value=httpx.Response(
+                200,
+                json=[{"id": 4151, "name": "Abyssal whip", "members": True}],
+            )
+        )
+        async with Client(mcp) as client:
+            result = await client.call_tool("ge_item", {"name_or_id": "   "})
+    data = _result_json(result)
+    assert "error" in data
+
+
+async def test_update_player_handles_non_json_wom_response():
+    async with respx.mock(assert_all_called=False) as mock:
+        mock.post(f"{WOM_BASE}/players/fensational").mock(
+            return_value=httpx.Response(200, text="<html>upstream html</html>")
+        )
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "update_player", {"username": "fensational"}
+            )
+    data = _result_json(result)
+    assert data["status"] == 200
+    assert "error" in data

@@ -1,4 +1,5 @@
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -33,16 +34,16 @@ class WiseOldManClient:
         resp = await self._client.get(path, params=params)
         if resp.status_code >= 400:
             raise WiseOldManError(resp.status_code, _message(resp))
-        return resp.json()
+        return _json(resp)
 
     async def _post(self, path: str, json: dict[str, Any] | None = None) -> Any:
         resp = await self._client.post(path, json=json or {})
         if resp.status_code >= 400:
             raise WiseOldManError(resp.status_code, _message(resp))
-        return resp.json()
+        return _json(resp)
 
     async def player(self, username: str) -> dict[str, Any]:
-        return await self._get(f"/players/{username}")
+        return await self._get(f"/players/{_encode_username(username)}")
 
     async def gained(
         self,
@@ -61,7 +62,9 @@ class WiseOldManClient:
             params["startDate"] = start_date
         if end_date:
             params["endDate"] = end_date
-        return await self._get(f"/players/{username}/gained", params=params)
+        return await self._get(
+            f"/players/{_encode_username(username)}/gained", params=params
+        )
 
     async def records(
         self, username: str, period: str | None = None, metric: str | None = None
@@ -71,25 +74,45 @@ class WiseOldManClient:
             params["period"] = period
         if metric:
             params["metric"] = metric
-        return await self._get(f"/players/{username}/records", params=params)
+        return await self._get(
+            f"/players/{_encode_username(username)}/records", params=params
+        )
 
     async def achievements(self, username: str) -> Any:
-        return await self._get(f"/players/{username}/achievements")
+        return await self._get(f"/players/{_encode_username(username)}/achievements")
 
     async def achievements_progress(self, username: str) -> Any:
-        return await self._get(f"/players/{username}/achievements/progress")
+        return await self._get(
+            f"/players/{_encode_username(username)}/achievements/progress"
+        )
 
     async def competitions(self, username: str) -> Any:
-        return await self._get(f"/players/{username}/competitions")
+        return await self._get(f"/players/{_encode_username(username)}/competitions")
 
     async def groups(self, username: str) -> Any:
-        return await self._get(f"/players/{username}/groups")
+        return await self._get(f"/players/{_encode_username(username)}/groups")
 
     async def names(self, username: str) -> Any:
-        return await self._get(f"/players/{username}/names")
+        return await self._get(f"/players/{_encode_username(username)}/names")
 
     async def update(self, username: str) -> Any:
-        return await self._post(f"/players/{username}")
+        return await self._post(f"/players/{_encode_username(username)}")
+
+
+def _encode_username(username: str) -> str:
+    cleaned = username.strip()
+    if not cleaned or cleaned in {".", ".."}:
+        raise ValueError("username must be a non-empty valid player name")
+    return quote(cleaned, safe="")
+
+
+def _json(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError as e:
+        raise WiseOldManError(
+            resp.status_code, "Invalid JSON response from WiseOldMan"
+        ) from e
 
 
 def _message(resp: httpx.Response) -> str:
@@ -98,5 +121,7 @@ def _message(resp: httpx.Response) -> str:
     except ValueError:
         return resp.text or resp.reason_phrase
     if isinstance(data, dict):
-        return data.get("message") or data.get("error") or resp.text
-    return resp.text
+        msg = data.get("message") or data.get("error")
+        if msg:
+            return str(msg)
+    return resp.text or resp.reason_phrase

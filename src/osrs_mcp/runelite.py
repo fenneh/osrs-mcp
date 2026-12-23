@@ -1,4 +1,5 @@
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -32,9 +33,32 @@ class RuneLiteSyncClient:
     async def sync(
         self, username: str, profile: str = "STANDARD"
     ) -> dict[str, Any] | None:
-        resp = await self._client.get(f"/runelite/player/{username}/{profile}")
+        encoded_user = _encode_segment(username, "username")
+        encoded_profile = _encode_segment(profile, "profile")
+        resp = await self._client.get(
+            f"/runelite/player/{encoded_user}/{encoded_profile}"
+        )
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
             raise RuneLiteSyncError(resp.status_code, resp.text or resp.reason_phrase)
-        return resp.json()
+        try:
+            data = resp.json()
+        except ValueError as e:
+            raise RuneLiteSyncError(
+                resp.status_code, "Invalid JSON response from RuneLite sync"
+            ) from e
+        if data is None:
+            return None
+        if not isinstance(data, dict):
+            raise RuneLiteSyncError(
+                resp.status_code, "Unexpected response format from RuneLite sync"
+            )
+        return data
+
+
+def _encode_segment(value: str, name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or cleaned in {".", ".."}:
+        raise ValueError(f"{name} must be a non-empty valid path segment")
+    return quote(cleaned, safe="")
